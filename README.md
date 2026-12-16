@@ -68,13 +68,15 @@ Management (20%): Capital Allocation efficiency (PE vs Growth).
 
 Risk (20%): Volatility (Beta), Market Cap stability.
 
-Signals:
+Score bands (descriptive labels, not trade signals):
 
-🟢 BUY (≥ 65): Strong fundamentals + Good timing.
+STRONG (≥ 65): Fundamentals score well on the model's thresholds.
 
-🔴 SELL (≤ 40): Deteriorating fundamentals or extreme overvaluation.
+MODERATE (41-64): Middling scores.
 
-🟡 HOLD/WAIT (41-64): Decent company, but timing isn't perfect.
+WEAK (≤ 40): Fundamentals fall below the model's thresholds.
+
+Each card also shows a Score Profile (for example "STRONG · SLOWING" or "STABLE · WEAK PRICE") that combines the score with growth trend and valuation band. StockSight gives no buy/sell instructions, price targets or stop-losses.
 
 B. Porter's 5 Forces Score (Quality & Longevity) - Max 100
 
@@ -96,17 +98,15 @@ Stocky is an intelligent chatbot integrated into the app. Click the floating rob
 
 What can Stocky do?
 
-Analyze Assets: Ask "Explain ITC" or "Is Tata Motors a buy?". Stocky will fetch the data if it's not in your list.
+Analyze Assets: Ask "Explain ITC" or "Why does Tata Motors score that way?". Stocky will fetch the data if it's not in your list.
 
 Compare Stocks: Ask "Compare HDFC vs ICICI".
 
 Risk Check: Ask "Is my portfolio risky?".
 
-Portfolio Allocation: Ask "Invest 1 Lakh for me". Stocky will generate a weighted allocation strategy based on the quality scores of assets in your view.
+Stocky does not suggest allocations, trades or price levels; asked for one, it explains why and offers the scores instead.
 
 Advanced Commands
-
-"What is the target for [Stock]?": Shows Moreshwar dynamic levels.
 
 "Why is the score low?": Explains the specific metric dragging the score down.
 
@@ -120,7 +120,7 @@ Performance: Total Portfolio P&L.
 
 Health Score: Weighted average quality of your holdings.
 
-Action Plan: Automated suggestions on what to Buy, Sell, or Review based on live data.
+Score Watch: Lists assets at either end of the score range, or whose growth is slowing.
 
 7. Troubleshooting
 

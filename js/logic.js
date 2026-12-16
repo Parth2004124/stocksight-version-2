@@ -520,69 +520,29 @@ function calculateRelativeStrength(data) {
     return Math.max(-10, Math.min(10, score));
 }
 
-function calculateFinalDecision(conviction, trajectory, timing, type, isHeld) {
-    let action = isHeld ? "HOLD" : "WAIT";
-    let summary = "";
+// Describes what the scores show. It deliberately gives no buy/sell instruction and no price level:
+// the inputs are scraped ratios and price trends, which cannot support a recommendation.
+
+function calculateFinalDecision(conviction, trajectory, timing, type) {
     const isFund = type !== 'STOCK';
     const effTrajectory = isFund ? (timing === 'Favourable' ? 'Improving' : 'Flat') : trajectory;
-
-    if (conviction === 'Weak') {
-        if (isHeld) { action = "EXIT"; summary = "Fundamental thesis has deteriorated significantly. Risks outweigh rewards."; } 
-        else { action = "AVOID"; summary = "Quality does not meet the threshold for investment. Look elsewhere."; }
+    if (conviction === 'Weak') return { action: 'WEAK', summary: 'The scored metrics fall below the model\'s quality thresholds.' };
+    if (conviction === 'Strong') {
+        if (effTrajectory === 'Deteriorating') return { action: 'STRONG · SLOWING', summary: 'Quality metrics score well, but recent growth is slowing.' };
+        if (timing === 'Late') return { action: 'STRONG · PRICE EXTENDED', summary: 'Quality metrics score well; the price is high relative to the model\'s valuation bands.' };
+        return { action: 'STRONG', summary: 'Quality, growth and trend metrics all score well.' };
     }
-    else if (conviction === 'Strong') {
-        if (effTrajectory === 'Deteriorating') {
-            if (isHeld) { action = "REVIEW"; summary = "Fundamentals are strong but momentum is fading. Watch closely."; } 
-            else { action = "WAIT"; summary = "Great company, but business momentum is slowing. Wait for stabilization."; }
-        } else if (timing === 'Late') {
-            if (isHeld) { action = "HOLD"; summary = "Expensive, but quality is high. Ride the trend, but don't add aggressively."; } 
-            else { action = "WAIT"; summary = "Fundamentals are great, but the price is extended. Wait for a dip."; }
-        } else {
-            if (isHeld) { action = "ADD"; summary = "Everything aligns: Quality, Growth, and Trend. Good level to increase allocation."; } 
-            else { action = "BUY NOW"; summary = "Prime setup: High conviction matched with accelerating business performance."; }
-        }
-    }
-    else { 
-        if (effTrajectory === 'Deteriorating') {
-            if (isHeld) action = "REDUCE"; else action = "AVOID";
-            summary = "Business stability is threatened by slowing growth trends.";
-        } else if (timing === 'Unfavourable') {
-            if (isHeld) { action = "HOLD"; summary = "Price is weak, but business is stable. No urgency to exit yet."; } 
-            else { action = "WAIT"; summary = "Stable business, but negative price trend. Wait for support."; }
-        } else {
-            if (isHeld) { action = "HOLD"; summary = "A steady performer. Continue holding for consistent compounding."; } 
-            else { action = "SIP ONLY"; summary = "Decent stability warrants a small, staggered allocation approach."; }
-        }
-    }
-    return { action, summary };
+    if (effTrajectory === 'Deteriorating') return { action: 'SLOWING', summary: 'Middling scores, with growth trends slowing.' };
+    if (timing === 'Unfavourable') return { action: 'STABLE · WEAK PRICE', summary: 'Middling scores; the price trend is negative.' };
+    return { action: 'STABLE', summary: 'Middling, steady scores across the metrics.' };
 }
 
-function calculateScoreActionMapper(score, timing, conviction, isHeld) {
-    let strength = "Moderate";
-    if (score >= 65) strength = "Strong"; else if (score <= 40) strength = "Weak";
-    let s1 = `The fundamentals are ${strength.toLowerCase()} and the timing appears ${timing ? timing.toLowerCase() : 'neutral'}.`;
-    let s2 = "", s3 = "";
-    if (strength === "Strong") {
-        if (timing === "Optimal" || timing === "Early") { s2 = "This alignment suggests high conviction with a supportive entry price."; s3 = isHeld ? "Consider adding to this winning position." : "It is a prime setup to deploy capital aggressively."; } 
-        else { s2 = "However, the price has extended far beyond the ideal entry zone."; s3 = isHeld ? "Hold and ride the trend, but avoid fresh aggressive buying." : "Wait for a meaningful correction to improve the safety margin."; }
-    } else if (strength === "Moderate") {
-        if (timing === "Optimal") { s2 = "While not exceptional, the valuation offers a decent safety net."; s3 = isHeld ? "Keep holding, but monitor for better opportunities." : "A small, staggered allocation is appropriate here."; } 
-        else { s2 = "Lacking both superior quality and perfect timing, the edge is thin."; s3 = isHeld ? "Review position size; upsides may be capped." : "It is better to remain on the sidelines for now."; }
-    } else { 
-        s2 = "The core business metrics do not support a long-term investment case."; s3 = "Capital preservation is priority; " + (isHeld ? "plan an exit strategy." : "avoid this counter.");
-    }
-    return `${s1} ${s2} ${s3}`;
-}
-
-function calculateMoreshwarLevels(price, fScore, pScore, isHolding) {
-    const scoreSum = pScore ? (fScore.total + pScore.total) : fScore.total;
-    const count = pScore ? 2 : 1;
-    const X = Math.round(scoreSum / count); 
-    const Y = price;
-    let result = { target: null, sl: null, entry: null };
-    if (isHolding) { result.target = Y + X; result.sl = Y - (100 - X); } 
-    else { const offset = 100 - X; result.entry = Y - offset; }
-    return result;
+function calculateScoreActionMapper(score, timing) {
+    let strength = 'moderate';
+    if (score >= 65) strength = 'strong'; else if (score <= 40) strength = 'weak';
+    const t = timing ? timing.toLowerCase() : 'neutral';
+    const valuation = { optimal: 'Valuation sits inside the model\'s preferred band.', early: 'Valuation sits below the model\'s preferred band.', late: 'Valuation sits above the model\'s preferred band.' }[t] || 'Valuation is neutral on the model\'s bands.';
+    return `Fundamental scores are ${strength} (${score}/100). ${valuation} This is a rule-based reading of reported data, not a recommendation.`;
 }
 
 function calculateNormalizedScore(rawScore) {

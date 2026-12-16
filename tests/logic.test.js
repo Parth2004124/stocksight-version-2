@@ -87,3 +87,20 @@ test('escaping helpers neutralise markup and quotes', () => {
     assert.equal(vm.runInContext(`escapeHtml('<img src=x onerror=1>')`, L), '&lt;img src=x onerror=1&gt;');
     assert.equal(vm.runInContext(`escapeAttr("A'B")`, L), "A\\&#39;B");
 });
+
+test('score profiles describe the data and never give a trade instruction or price level', () => {
+    const L = load();
+    const advice = /\b(BUY|SELL|EXIT|AVOID|ADD|REDUCE|target|stop.?loss|entry)\b/i;
+    const convictions = ['Strong', 'Moderate', 'Weak'];
+    const trajectories = ['Improving', 'Flat', 'Deteriorating'];
+    const timings = ['Early', 'Optimal', 'Late', 'Favourable', 'Unfavourable'];
+    for (const c of convictions) for (const tr of trajectories) for (const ti of timings) for (const type of ['STOCK', 'FUND']) {
+        const d = vm.runInContext(`calculateFinalDecision(${JSON.stringify(c)}, ${JSON.stringify(tr)}, ${JSON.stringify(ti)}, ${JSON.stringify(type)})`, L);
+        assert.doesNotMatch(d.action + ' ' + d.summary, advice);
+    }
+    for (const score of [20, 50, 80]) for (const ti of ['Early', 'Optimal', 'Late', null]) {
+        const text = vm.runInContext(`calculateScoreActionMapper(${score}, ${JSON.stringify(ti)})`, L);
+        assert.doesNotMatch(text, advice);
+    }
+    assert.equal(vm.runInContext('typeof calculateMoreshwarLevels', L), 'undefined');
+});
