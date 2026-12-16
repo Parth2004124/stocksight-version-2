@@ -43,6 +43,14 @@ const INDUSTRY_PROFILES = {
 };
 
 // --- HELPER FUNCTIONS ---
+// Names and messages come from scraped pages and third-party APIs, so never put them into HTML unescaped.
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+// For a value placed inside a single-quoted JS string in an HTML attribute, e.g. onclick="f('${v}')".
+function escapeAttr(value) {
+    return escapeHtml(String(value ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+}
 function cleanTicker(sym) {
     if(!sym) return '';
     return sym.replace(/\.NS$/, '').replace(/\.BO$/, '').replace(/:NSE$/, '').replace(/:BSE$/, '');
@@ -58,6 +66,7 @@ function getDisplayName(sym) {
 function calculateMFReturns(history) {
     if(!history || !Array.isArray(history) || history.length < 10) return { r1y:0, r3y:0, r5y:0 };
     const now = parseFloat(history[0].nav);
+    if (!(now > 0)) return { r1y:0, r3y:0, r5y:0 };
     const parseDate = (dStr) => { 
         const [d, m, y] = dStr.split('-'); 
         return new Date(`${y}-${m}-${d}`); 
@@ -66,7 +75,8 @@ function calculateMFReturns(history) {
         const targetDate = new Date();
         targetDate.setFullYear(targetDate.getFullYear() - years);
         const entry = history.find(h => parseDate(h.date) <= targetDate);
-        return entry ? parseFloat(entry.nav) : null;
+        const nav = entry ? parseFloat(entry.nav) : NaN;
+        return nav > 0 ? nav : null;
     };
     const r1yNav = findNavAgo(1); 
     const r3yNav = findNavAgo(3); 
@@ -85,12 +95,12 @@ function calculateFundamentalScore(data) {
     let scores = { business: 0, moat: 0, management: 0, risk: 0, total: 0, explanation: "" };
     let reasons = [];
     
-    if (data.type === 'FUND' || data.type === 'ETF') {
+    if (data.type === 'FUND' || data.type === 'ETF' || data.priceOnly) {
         const ret1y = data.returns?.r1y || 0;
         const ret3y = data.returns?.r3y || 0;
         const ret5y = data.returns?.r5y || 0;
         const price = data.price || 0;
-        const high52 = data.technicals?.high52 || price;
+        const high52 = data.technicals?.high52 || 0;
         
         if (data.type === 'FUND' || (data.source !== 'Google' && ret1y !== 0)) {
                 let totalScore = 0;
@@ -105,10 +115,11 @@ function calculateFundamentalScore(data) {
                 scores.risk = ret1y > ret3y ? 20 : 10;
                 scores.explanation = "Based on Returns";
         } 
-        else if (high52 > 0) {
-            const low52 = data.technicals?.low52 || (high52 * 0.7); 
+        else if (high52 > 0 && data.technicals?.low52 > 0 && high52 > data.technicals.low52) {
+            // Only score position-in-range when both ends of the real 52-week range are known.
+            const low52 = data.technicals.low52;
             const range = high52 - low52;
-            const position = ((price - low52) / range) * 100;
+            const position = Math.max(0, Math.min(100, ((price - low52) / range) * 100));
             scores.total = Math.min(99, Math.round(20 + (position * 0.7))); 
             scores.business = Math.round(scores.total * 0.4);
             scores.moat = Math.round(scores.total * 0.2);
@@ -159,7 +170,6 @@ function calculateFundamentalScore(data) {
         else { if (opm > 18) scores.moat += 5; if (roce > 20) scores.moat += 5; }
         if (mcap > 20000) scores.moat += 5; else if (mcap > 5000) scores.moat += 3;
         if (profitGrowth > salesGrowth) scores.moat += 5; 
-        if (ret1y > 40) scores.moat = Math.max(scores.moat + 5, 18);
         scores.moat = Math.min(20, scores.moat);
 
         if (pe > 0) {
@@ -178,7 +188,8 @@ function calculateFundamentalScore(data) {
             else if (mcap > 5000) scores.risk += 10; 
             else if (mcap > 2000) scores.risk += 5;
         }
-        if (ret1y > 40) scores.risk += 10; else { if (beta < 1.1) scores.risk += 10; else if (beta < 1.3) scores.risk += 5; }
+        // Risk is judged on size and volatility (beta); a big 1-year price run is not evidence of lower risk.
+        if (beta < 1.1) scores.risk += 10; else if (beta < 1.3) scores.risk += 5;
         scores.risk = Math.max(0, Math.min(20, scores.risk));
 
         scores.total = scores.business + scores.moat + scores.management + scores.risk;
@@ -194,7 +205,7 @@ function calculateFundamentalScore(data) {
 }
 
 function calculatePortersScore(data) {
-    if (data.type !== 'STOCK') return null;
+    if (data.type !== 'STOCK' || data.priceOnly) return null;
 
     const roe = data.roe || 0;
     const roce = data.roce || 0;
@@ -234,13 +245,23 @@ function calculatePortersScore(data) {
     return pScore;
 }
 
+const escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function hasWord(text, word) {
+    return new RegExp(`(^|[^A-Z0-9])${escapeRegExp(word)}([^A-Z0-9]|$)`).test(text);
+}
+
+// Whole-word keyword match; when several sectors match, the longest (most specific) keyword wins,
+// so "BAJAJ AUTO" is AUTO rather than BANKING, and "SUNDARAM FINANCE" is not PHARMA via "SUN".
 function detectIndustry(data) {
     if (data.type !== 'STOCK') return 'GENERAL';
     const name = (data.name || '').toUpperCase();
+    let best = 'GENERAL', bestLen = 0;
     for (const [industry, profile] of Object.entries(INDUSTRY_PROFILES)) {
-        if (profile.keywords.some(kw => name.includes(kw))) return industry;
+        for (const kw of profile.keywords) {
+            if (kw.length > bestLen && hasWord(name, kw)) { best = industry; bestLen = kw.length; }
+        }
     }
-    return 'GENERAL';
+    return best;
 }
 
 function normalizeFundamentalScore(fScore, data) {
@@ -335,8 +356,10 @@ function calculatePortfolioAggregates() {
                     betaEquityVal += val;
                 }
             } else {
-                if(data.name.includes("BANK")) ind = 'BANKING';
-                else if(data.name.includes("IT")) ind = 'IT';
+                // Whole words only: "EQUITY" used to count as an IT fund because it contains "IT".
+                const fundName = (data.name || '').toUpperCase();
+                if (/\bBANK(ING|S)?\b/.test(fundName)) ind = 'BANKING';
+                else if (/\b(IT|TECHNOLOGY|DIGITAL)\b/.test(fundName)) ind = 'IT';
                 weightedBetaSum += 1.0 * val;
                 betaEquityVal += val;
             }
@@ -427,6 +450,7 @@ function calculatePortfolioAggregates() {
 // --- EXTENDED ANALYTICS ---
 
 function calculateConviction(fScore, pScore) {
+    if (!fScore) return null;
     if (pScore) {
         const avg = (fScore.total + pScore.total) / 2;
         if (avg >= 60) return "Strong";
@@ -496,69 +520,29 @@ function calculateRelativeStrength(data) {
     return Math.max(-10, Math.min(10, score));
 }
 
-function calculateFinalDecision(conviction, trajectory, timing, type, isHeld) {
-    let action = isHeld ? "HOLD" : "WAIT";
-    let summary = "";
+// Describes what the scores show. It deliberately gives no buy/sell instruction and no price level:
+// the inputs are scraped ratios and price trends, which cannot support a recommendation.
+
+function calculateFinalDecision(conviction, trajectory, timing, type) {
     const isFund = type !== 'STOCK';
     const effTrajectory = isFund ? (timing === 'Favourable' ? 'Improving' : 'Flat') : trajectory;
-
-    if (conviction === 'Weak') {
-        if (isHeld) { action = "EXIT"; summary = "Fundamental thesis has deteriorated significantly. Risks outweigh rewards."; } 
-        else { action = "AVOID"; summary = "Quality does not meet the threshold for investment. Look elsewhere."; }
+    if (conviction === 'Weak') return { action: 'WEAK', summary: 'The scored metrics fall below the model\'s quality thresholds.' };
+    if (conviction === 'Strong') {
+        if (effTrajectory === 'Deteriorating') return { action: 'STRONG · SLOWING', summary: 'Quality metrics score well, but recent growth is slowing.' };
+        if (timing === 'Late') return { action: 'STRONG · PRICE EXTENDED', summary: 'Quality metrics score well; the price is high relative to the model\'s valuation bands.' };
+        return { action: 'STRONG', summary: 'Quality, growth and trend metrics all score well.' };
     }
-    else if (conviction === 'Strong') {
-        if (effTrajectory === 'Deteriorating') {
-            if (isHeld) { action = "REVIEW"; summary = "Fundamentals are strong but momentum is fading. Watch closely."; } 
-            else { action = "WAIT"; summary = "Great company, but business momentum is slowing. Wait for stabilization."; }
-        } else if (timing === 'Late') {
-            if (isHeld) { action = "HOLD"; summary = "Expensive, but quality is high. Ride the trend, but don't add aggressively."; } 
-            else { action = "WAIT"; summary = "Fundamentals are great, but the price is extended. Wait for a dip."; }
-        } else {
-            if (isHeld) { action = "ADD"; summary = "Everything aligns: Quality, Growth, and Trend. Good level to increase allocation."; } 
-            else { action = "BUY NOW"; summary = "Prime setup: High conviction matched with accelerating business performance."; }
-        }
-    }
-    else { 
-        if (effTrajectory === 'Deteriorating') {
-            if (isHeld) action = "REDUCE"; else action = "AVOID";
-            summary = "Business stability is threatened by slowing growth trends.";
-        } else if (timing === 'Unfavourable') {
-            if (isHeld) { action = "HOLD"; summary = "Price is weak, but business is stable. No urgency to exit yet."; } 
-            else { action = "WAIT"; summary = "Stable business, but negative price trend. Wait for support."; }
-        } else {
-            if (isHeld) { action = "HOLD"; summary = "A steady performer. Continue holding for consistent compounding."; } 
-            else { action = "SIP ONLY"; summary = "Decent stability warrants a small, staggered allocation approach."; }
-        }
-    }
-    return { action, summary };
+    if (effTrajectory === 'Deteriorating') return { action: 'SLOWING', summary: 'Middling scores, with growth trends slowing.' };
+    if (timing === 'Unfavourable') return { action: 'STABLE · WEAK PRICE', summary: 'Middling scores; the price trend is negative.' };
+    return { action: 'STABLE', summary: 'Middling, steady scores across the metrics.' };
 }
 
-function calculateScoreActionMapper(score, timing, conviction, isHeld) {
-    let strength = "Moderate";
-    if (score >= 65) strength = "Strong"; else if (score <= 40) strength = "Weak";
-    let s1 = `The fundamentals are ${strength.toLowerCase()} and the timing appears ${timing ? timing.toLowerCase() : 'neutral'}.`;
-    let s2 = "", s3 = "";
-    if (strength === "Strong") {
-        if (timing === "Optimal" || timing === "Early") { s2 = "This alignment suggests high conviction with a supportive entry price."; s3 = isHeld ? "Consider adding to this winning position." : "It is a prime setup to deploy capital aggressively."; } 
-        else { s2 = "However, the price has extended far beyond the ideal entry zone."; s3 = isHeld ? "Hold and ride the trend, but avoid fresh aggressive buying." : "Wait for a meaningful correction to improve the safety margin."; }
-    } else if (strength === "Moderate") {
-        if (timing === "Optimal") { s2 = "While not exceptional, the valuation offers a decent safety net."; s3 = isHeld ? "Keep holding, but monitor for better opportunities." : "A small, staggered allocation is appropriate here."; } 
-        else { s2 = "Lacking both superior quality and perfect timing, the edge is thin."; s3 = isHeld ? "Review position size; upsides may be capped." : "It is better to remain on the sidelines for now."; }
-    } else { 
-        s2 = "The core business metrics do not support a long-term investment case."; s3 = "Capital preservation is priority; " + (isHeld ? "plan an exit strategy." : "avoid this counter.");
-    }
-    return `${s1} ${s2} ${s3}`;
-}
-
-function calculateMoreshwarLevels(price, fScore, pScore, isHolding) {
-    const scoreSum = pScore ? (fScore.total + pScore.total) : fScore.total;
-    const count = pScore ? 2 : 1;
-    const X = Math.round(scoreSum / count); 
-    const Y = price;
-    let result = { target: null, sl: null, entry: null };
-    if (isHolding) { result.target = Y + X; result.sl = Y - (100 - X); } 
-    else { const offset = 100 - X; result.entry = Y - offset; }
-    return result;
+function calculateScoreActionMapper(score, timing) {
+    let strength = 'moderate';
+    if (score >= 65) strength = 'strong'; else if (score <= 40) strength = 'weak';
+    const t = timing ? timing.toLowerCase() : 'neutral';
+    const valuation = { optimal: 'Valuation sits inside the model\'s preferred band.', early: 'Valuation sits below the model\'s preferred band.', late: 'Valuation sits above the model\'s preferred band.' }[t] || 'Valuation is neutral on the model\'s bands.';
+    return `Fundamental scores are ${strength} (${score}/100). ${valuation} This is a rule-based reading of reported data, not a recommendation.`;
 }
 
 function calculateNormalizedScore(rawScore) {
@@ -571,7 +555,7 @@ function calculateNormalizedScore(rawScore) {
 function calculateDataConfidence(data) {
     let score = 3; 
     if (data.type === 'STOCK') {
-        if (data.source === 'Google') score -= 2; 
+        if (data.source === 'Google' || data.priceOnly) score -= 2; 
         else {
             if (!data.profitGrowth && !data.growth) score--; 
             if (!data.roe && !data.roce) score--; 

@@ -1,7 +1,13 @@
 // --- CONFIGURATION & STATE ---
-const SHEET_API_URL = "https://script.google.com/macros/s/AKfycbyScFGyxqSwudrvbCngaPtlKxtHlS4O8Q7bj4FcQEESir3LFSlnHquPxskKsBKC9kS1VQ/exec";
+// Cloud backup is opt-in and goes to the visitor's OWN Apps Script web app (see README).
+// There is deliberately no shared default: a shared sheet would let visitors read and overwrite each other's portfolios.
+const SYNC_URL_KEY = 'stockSightSyncUrl';
+const SYNC_URL_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+function getSyncUrl() { try { return localStorage.getItem(SYNC_URL_KEY) || ''; } catch (e) { return ''; } }
 const BLACKLIST_KEYS = ['status', 'message', 'result', 'sync-ts', 'sync_ts', 'version', 'timestamp'];
-const ETF_KEYWORDS = ['BEES', 'ETF', 'GOLD', 'LIQUID', 'HANGSENG', 'NIFTY', 'SENSEX', 'MOVALUE', 'MOMENTUM', 'MIDCAP', 'SMALLCAP', 'JUNIOR'];
+// Only tickers that are unmistakably ETFs skip Screener. Broad words (GOLD, NIFTY, MIDCAP) used to send
+// ordinary stocks such as GOLDIAM down the ETF path; anything Screener can't find still falls back to Yahoo/Google.
+const ETF_PATTERN = /(BEES|ETF|IETF)$/;
 
 // Global State Variables
 let portfolio = {};
@@ -25,6 +31,8 @@ function saveState(pushToCloud = true) {
     if (activeTab === 'summary') renderSignalSummary();
 
     if (!pushToCloud) return;
+    const SHEET_API_URL = getSyncUrl();
+    if (!SHEET_API_URL) { updateCloudStatus('idle', 'Local only'); return; }
 
     updateCloudStatus('loading', 'Saving...');
     if (saveTimeout) clearTimeout(saveTimeout);
@@ -78,8 +86,9 @@ function sanitizePortfolio(raw) {
 
 async function initApp() {
     const robustData = localStorage.getItem('stockSightData');
-    if (robustData) {
-        const state = JSON.parse(robustData);
+    let state = null;
+    try { state = robustData ? JSON.parse(robustData) : null; } catch (e) { console.warn('Ignoring unreadable saved state', e); }
+    if (state) {
         portfolio = sanitizePortfolio(state.portfolio) || {};
         stockAnalysis = state.analysis || {};
         activeTab = state.activeTab || 'portfolio';
@@ -120,6 +129,16 @@ async function initApp() {
 }
 
 async function performCloudSync() {
+    const SHEET_API_URL = getSyncUrl();
+    if (!SHEET_API_URL) {
+        isOfflineMode = false;
+        updateCloudStatus('idle', 'Local only');
+        if (Object.keys(portfolio).length === 0) {
+            const el = document.getElementById('empty-watchlist');
+            if (el) el.innerHTML = "Add stocks to begin.";
+        }
+        return;
+    }
     updateCloudStatus('loading', 'Syncing...');
     isOfflineMode = false;
     try {
@@ -153,6 +172,12 @@ async function performCloudSync() {
 
 function forceSync() {
     sessionStorage.removeItem('syncErrorShown');
+    if (!getSyncUrl()) {
+        const url = (prompt("Optional cloud backup: paste the Web app URL of YOUR OWN Apps Script deployment (https://script.google.com/macros/s/.../exec). Leave empty to keep data only in this browser.") || '').trim();
+        if (!url) return;
+        if (!SYNC_URL_PATTERN.test(url)) { showToast('That is not an Apps Script web app URL', 'error'); return; }
+        localStorage.setItem(SYNC_URL_KEY, url);
+    }
     performCloudSync();
 }
 
@@ -266,7 +291,7 @@ async function fetchMutualFund(code) {
         } catch (e) { throw new Error("MF Not Found"); }
     }
 
-    if (!json || !json.data) throw new Error("Invalid Data");
+    if (!json || !Array.isArray(json.data) || json.data.length === 0 || !(parseFloat(json.data[0].nav) > 0)) throw new Error("Invalid Data");
     const data = {
         name: json.meta.scheme_name,
         price: parseFloat(json.data[0].nav),
@@ -280,7 +305,7 @@ async function fetchMutualFund(code) {
 
 // ROBUST FETCH FUNCTION (Fixed for Score/OPM)
 async function fetchStockOrETF(sym) {
-    const isLikelyETF = ETF_KEYWORDS.some(k => sym.includes(k));
+    const isLikelyETF = ETF_PATTERN.test(sym);
 
     if (!isLikelyETF) {
         try {
@@ -413,25 +438,29 @@ async function fetchYahooQuote(yahooSym) {
         const meta = result?.meta;
 
         if (meta && meta.regularMarketPrice) {
-            const quotes = result.indicators.quote[0].close;
+            // Yahoo pads monthly series with nulls; drop them so returns are never NaN.
+            const quotes = (result.indicators?.quote?.[0]?.close || []).filter(v => typeof v === 'number' && v > 0);
             const calcRet = (months) => {
-                if (!quotes || quotes.length < months) return 0;
+                if (quotes.length <= months) return 0;
                 const curr = quotes[quotes.length - 1];
                 const old = quotes[quotes.length - 1 - months];
                 if (!old) return 0;
                 const years = months / 12;
                 return ((Math.pow(curr / old, 1 / years) - 1) * 100);
             };
+            const isEtf = meta.instrumentType === 'ETF' || ETF_PATTERN.test(meta.symbol.replace(/\.(NS|BO)$/, ''));
             return {
-                name: meta.symbol.replace('.NS', '').replace('.BO', ''),
+                name: meta.longName || meta.shortName || meta.symbol.replace('.NS', '').replace('.BO', ''),
                 price: meta.regularMarketPrice,
-                type: 'ETF',
+                type: isEtf ? 'ETF' : 'STOCK',
+                priceOnly: !isEtf, // a stock without Screener fundamentals: scored on price history only
                 pe: null,
                 beta: 1.0,
                 roe: null,
                 returns: { r1y: calcRet(12), r3y: calcRet(36), r5y: calcRet(60) },
                 technicals: {
                     high52: meta.fiftyTwoWeekHigh,
+                    low52: meta.fiftyTwoWeekLow,
                     ma50: meta.fiftyDayAverage,
                     ma200: meta.twoHundredDayAverage
                 }
@@ -446,7 +475,8 @@ async function fetchYahooQuote(yahooSym) {
             return {
                 name: res.shortName || yahooSym,
                 price: res.regularMarketPrice,
-                type: res.trailingPE ? 'STOCK' : 'ETF',
+                type: res.quoteType === 'ETF' ? 'ETF' : 'STOCK',
+                priceOnly: res.quoteType !== 'ETF',
                 pe: res.trailingPE,
                 beta: res.beta || 1.0,
                 returns: { r1y: 0, r3y: 0, r5y: 0 }
@@ -466,17 +496,18 @@ async function fetchGoogleFinance(sym) {
 
     if (priceMatch) {
         const price = parseFloat(priceMatch[1].replace(/,/g, ''));
+        // No invented range: if Google doesn't show the 52-week range, the asset is simply not trend-scored.
         let high52 = 0, low52 = 0;
         if (rangeMatch) {
             low52 = parseFloat(rangeMatch[1].replace(/,/g, ''));
             high52 = parseFloat(rangeMatch[2].replace(/,/g, ''));
-        } else {
-            high52 = price * 1.05; low52 = price * 0.95;
         }
+        const isEtf = ETF_PATTERN.test(sym);
         return {
             name: nameMatch ? nameMatch[1] : sym,
             price: price,
-            type: 'ETF',
+            type: isEtf ? 'ETF' : 'STOCK',
+            priceOnly: !isEtf,
             pe: null, roe: null,
             source: 'Google',
             technicals: { high52, low52 }
@@ -491,7 +522,8 @@ function processInput() {
     const input = document.getElementById('stockInput');
     const val = input.value.trim().toUpperCase();
     if (!val) return;
-    const symbols = val.split(',').map(s => s.trim()).filter(s => s);
+    // Tickers and scheme codes only: anything else could break the ids and onclick handlers built from them.
+    const symbols = val.split(',').map(s => s.trim().replace(/[^A-Z0-9&_.-]/g, '')).filter(s => s);
     input.value = '';
 
     const el1 = document.getElementById('empty-watchlist');
@@ -674,9 +706,9 @@ async function handleSearchInput(event) {
                         const ticker = tickerMatch ? tickerMatch[1] : null;
                         if (ticker) {
                             totalResults++;
-                            resultsHTML += `<div onclick="selectSearchResult('${ticker}')" class="p-2 border-b border-slate-700/50 hover:bg-[#0f172a] cursor-pointer flex justify-between items-center transition-colors">
-                                <span class="font-medium text-slate-200 text-xs truncate max-w-[75%] pr-2" title="${item.name}">${item.name}</span>
-                                <span class="text-[9px] bg-indigo-900/30 text-indigo-400 px-1.5 py-0.5 rounded border border-indigo-800/50 flex-shrink-0">EQ: ${ticker}</span>
+                            resultsHTML += `<div onclick="selectSearchResult('${escapeAttr(ticker)}')" class="p-2 border-b border-slate-700/50 hover:bg-[#0f172a] cursor-pointer flex justify-between items-center transition-colors">
+                                <span class="font-medium text-slate-200 text-xs truncate max-w-[75%] pr-2" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+                                <span class="text-[9px] bg-indigo-900/30 text-indigo-400 px-1.5 py-0.5 rounded border border-indigo-800/50 flex-shrink-0">EQ: ${escapeHtml(ticker)}</span>
                             </div>`;
                         }
                     });
@@ -689,16 +721,16 @@ async function handleSearchInput(event) {
                 if (Array.isArray(data)) {
                     data.slice(0, 5).forEach(item => {
                         totalResults++;
-                        resultsHTML += `<div onclick="selectSearchResult('${item.schemeCode}')" class="p-2 border-b border-slate-700/50 hover:bg-[#0f172a] cursor-pointer flex justify-between items-center transition-colors">
-                            <span class="font-medium text-slate-200 text-xs truncate max-w-[75%] pr-2" title="${item.schemeName}">${item.schemeName}</span>
-                            <span class="text-[9px] bg-amber-900/30 text-amber-400 px-1.5 py-0.5 rounded border border-amber-800/50 flex-shrink-0">MF: ${item.schemeCode}</span>
+                        resultsHTML += `<div onclick="selectSearchResult('${escapeAttr(item.schemeCode)}')" class="p-2 border-b border-slate-700/50 hover:bg-[#0f172a] cursor-pointer flex justify-between items-center transition-colors">
+                            <span class="font-medium text-slate-200 text-xs truncate max-w-[75%] pr-2" title="${escapeHtml(item.schemeName)}">${escapeHtml(item.schemeName)}</span>
+                            <span class="text-[9px] bg-amber-900/30 text-amber-400 px-1.5 py-0.5 rounded border border-amber-800/50 flex-shrink-0">MF: ${escapeHtml(item.schemeCode)}</span>
                         </div>`;
                     });
                 }
             }
 
             if (totalResults === 0) {
-                dropdown.innerHTML = `<div class="p-3 text-center text-slate-500 text-xs italic">No results found for "${query}"</div>`;
+                dropdown.innerHTML = `<div class="p-3 text-center text-slate-500 text-xs italic">No results found for "${escapeHtml(query)}"</div>`;
             } else {
                 dropdown.innerHTML = resultsHTML;
             }

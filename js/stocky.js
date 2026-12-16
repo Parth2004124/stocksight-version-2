@@ -141,68 +141,24 @@ function mapQueryToIntent(query) {
     return { type: 'UNSUPPORTED' };
 }
 
-// Logic to simulate portfolio allocation
-function simulateCapitalAllocation(amount, specificAssets) {
-    let candidates = [];
-    if (specificAssets.length > 0) {
-        candidates = specificAssets.map(sym => ({ sym, ...stockAnalysis[sym] })).filter(c => c.price > 0);
-    } else {
-        candidates = Object.entries(stockAnalysis).map(([sym, data]) => ({ sym, ...data })).filter(d => d.price > 0 && d.action === 'BUY NOW');
-        if (candidates.length === 0) candidates = Object.entries(stockAnalysis).map(([sym, data]) => ({ sym, ...data })).filter(d => d.price > 0 && calculateFundamentalScore(d)?.total > 60);
-    }
-
-    if (candidates.length === 0) return "I couldn't find any high-conviction assets to simulate an allocation for right now.";
-
-    let totalScore = 0;
-    candidates = candidates.map(c => {
-        let fScore = calculateFundamentalScore(c);
-        if (fScore) fScore = normalizeFundamentalScore(fScore, c);
-        const score = fScore ? fScore.total : 50;
-        totalScore += score;
-        return { ...c, score };
-    });
-
-    let result = [];
-    let used = 0;
-    candidates.forEach(c => {
-        const weight = c.score / totalScore;
-        const allocAmt = amount * weight;
-        const qty = Math.floor(allocAmt / c.price);
-        const cost = qty * c.price;
-        if (qty > 0) {
-            result.push({ name: c.name, price: c.price, qty: qty, value: cost, weight: (weight * 100).toFixed(1) });
-            used += cost;
-        }
-    });
-
-    stockyContext.lastAllocation = {
-        topPicks: result.sort((a, b) => b.weight - a.weight).slice(0, 3),
-        strategy: specificAssets.length > 0 ? "Specific Selection" : "Top Conviction Picks"
-    };
-
-    let response = `Here is a score-weighted allocation for ₹${amount.toLocaleString()}:\n\n`;
-    response += `<table class="w-full text-xs border-collapse mb-2"><thead><tr class="border-b border-gray-200 text-left"><th class="py-1">Asset</th><th>Qty</th><th>Value</th></tr></thead><tbody>`;
-    result.forEach(r => {
-        response += `<tr class="border-b border-gray-50"><td class="py-1">${r.name}</td><td>${r.qty}</td><td>₹${r.value.toLocaleString()}</td></tr>`;
-    });
-    response += `</tbody></table>`;
-    response += `\nUnused Cash: ₹${(amount - used).toLocaleString()}`;
-    return response;
+// Allocation requests are declined: splitting money by score would be a recommendation the data can't support.
+function simulateCapitalAllocation() {
+    return `I don't recommend trades, allocations or price levels. StockSight's scores are rule-based readings of reported data, so they can't support that kind of call. Ask me to explain or compare the scores instead.`;
 }
 
 function getFollowUpSuggestions(intentType, contextData) {
     let suggestions = [];
     if (intentType === 'EXPLAIN' && contextData.asset) {
         const sym = contextData.asset;
-        suggestions = [`What is the target for ${sym}?`, `Is ${sym} risky?`, `Compare ${sym} vs [Other]`];
+        suggestions = [`Why does ${sym} score that way?`, `Is ${sym} risky?`, `Compare ${sym} vs [Other]`];
     } else if (intentType === 'SUMMARY') {
-        suggestions = ["Check my risk concentration", "Show efficiency report", "Invest 1 Lakh"];
+        suggestions = ["Check my risk concentration", "Show efficiency report"];
     } else if (intentType === 'RISK' || intentType === 'PORTFOLIO_SAFE') {
         suggestions = ["How to improve diversification?", "Show my capital efficiency"];
     } else if (intentType === 'ALLOCATION_SIM') {
-        suggestions = ["Why did you choose these?", "Check portfolio health"];
+        suggestions = ["Check portfolio health"];
     } else if (intentType === 'FETCH_NEW') {
-        suggestions = [`Score for ${contextData.symbol}`, `Buy or Sell ${contextData.symbol}?`];
+        suggestions = [`Score for ${contextData.symbol}`, `Is ${contextData.symbol} risky?`];
     }
 
     if (suggestions.length > 0) {
@@ -284,34 +240,14 @@ async function generateStockyResponse(query) {
             const sensitivity = portfolioAnalytics.risk.sensitivity || 'Balanced';
             const alerts = portfolioAnalytics.risk.alerts || [];
 
-            let verdict = "";
-            let sentenceDetail = `Your portfolio has a structural health score of ${safeHealth}/100 and a diversification score of ${safeDivScore}/100, giving it a ${sensitivity.toLowerCase()} volatility profile.`;
-
-            if (safeHealth > 65 && safeDivScore >= 60 && sensitivity !== 'Aggressive' && alerts.length <= 1) {
-                verdict = "Yes, your portfolio appears to be quite safe and structurally sound.";
-            } else if (safeHealth < 40 || safeDivScore < 40 || sensitivity === 'Aggressive' || alerts.length > 2) {
-                verdict = "No, your portfolio currently carries elevated risks that need attention.";
-            } else {
-                verdict = "Your portfolio is moderately safe, though it carries some exposure to risk.";
-            }
-
-            let textReply = `<b>${verdict}</b> ${sentenceDetail}`;
-
-            let suggestion = "";
+            const sentenceDetail = `Your portfolio has a structural health score of ${safeHealth}/100 and a diversification score of ${safeDivScore}/100, giving it a ${sensitivity.toLowerCase()} volatility profile.`;
+            let textReply = sentenceDetail;
             const badTraps = (portfolioAnalytics.efficiency || []).filter(e => e.type === 'bad');
-            if (alerts.length > 0) {
-                suggestion = `To improve safety, my top suggestion is to address this risk alert: ${alerts[0].toLowerCase()}`;
-            } else if (badTraps.length > 0) {
-                suggestion = `While relatively stable, my suggestion is to fix your capital efficiency: ${badTraps[0].text.toLowerCase()}`;
-            } else if (safeHealth <= 65) {
-                suggestion = `My main suggestion is to swap out some of your lower-scoring holdings to boost your overall health score above 65`;
-            } else if (safeDivScore < 80) {
-                suggestion = `For added safety, my suggestion is to diversify your capital slightly further across different sectors`;
-            } else {
-                suggestion = `Everything looks excellent, so my only suggestion is to maintain this balanced strategy`;
-            }
-
-            reply = `${textReply}\n\n💡 <b>Recommendation:</b> ${suggestion}.`;
+            const notes = [];
+            if (alerts.length > 0) notes.push(`Risk alert: ${alerts[0]}`);
+            if (badTraps.length > 0) notes.push(`Capital efficiency flag: ${badTraps[0].text}`);
+            if (safeDivScore < 80) notes.push(`Diversification scores ${safeDivScore}/100 on the model's sector spread measure.`);
+            reply = `${textReply}` + (notes.length ? `\n\n<b>What stands out:</b>\n- ${notes.join('\n- ')}` : '') + `\n\n<i>These are model scores, not a judgement of whether the portfolio is safe for you.</i>`;
             break;
 
         case 'RISK':
@@ -324,7 +260,7 @@ async function generateStockyResponse(query) {
 
         case 'EFFICIENCY':
             const traps = (portfolioAnalytics.efficiency || []).filter(e => e.type === 'bad');
-            if (traps.length > 0) reply = `I found some inefficiencies:\n${traps.map(t => `- ${t.text}`).join('\n')}\n\nConsider reallocating capital.`;
+            if (traps.length > 0) reply = `I found some inefficiencies:\n${traps.map(t => `- ${t.text}`).join('\n')}`;
             else reply = `Your capital deployment looks efficient. No major "Capital Traps" detected.`;
             break;
 
@@ -333,9 +269,7 @@ async function generateStockyResponse(query) {
             break;
 
         case 'EXPLAIN_ALLOCATION':
-            const alloc = stockyContext.lastAllocation;
-            if (!alloc) reply = "I haven't generated an allocation yet.";
-            else reply = `I used a <b>Score-Weighted Strategy</b>. Assets with higher scores like <b>${alloc.topPicks[0].name}</b> received more capital.`;
+            reply = `I don't recommend trades, allocations or price levels. StockSight's scores are rule-based readings of reported data, so they can't support that kind of call.`;
             break;
 
         case 'EXPLAIN':
@@ -343,22 +277,13 @@ async function generateStockyResponse(query) {
             let data = stockAnalysis[symbol];
             if (!data) { reply = `I can't find data for ${symbol}.`; break; }
 
-            // Use locked price and levels if available
-            if (typeof portfolio !== 'undefined' && portfolio[symbol] && portfolio[symbol].analyzedPrice) {
-                data = {
-                    ...data,
-                    price: portfolio[symbol].analyzedPrice,
-                    levels: portfolio[symbol].analyzedLevels || data.levels,
-                    action: portfolio[symbol].analyzedAction || data.action
-                };
-            }
 
             let fScore = calculateFundamentalScore(data);
             if (fScore) fScore = normalizeFundamentalScore(fScore, data);
             const pScore = calculatePortersScore(data);
 
-            if (intent.focus === 'LEVELS' && data.levels) {
-                reply = `<b>Levels for ${data.name}:</b>\n🎯 Target: ₹${data.levels.target ? data.levels.target.toLocaleString() : 'N/A'}\n🛑 Stop/Entry: ₹${(data.levels.sl || data.levels.entry).toLocaleString()}`;
+            if (intent.focus === 'LEVELS') {
+                reply = `I don't recommend trades, allocations or price levels. StockSight's scores are rule-based readings of reported data, so they can't support that kind of call.`;
             } else if (intent.focus === 'RISK') {
                 reply = `<b>Risk Assessment (${data.name}):</b>\nRisk Score: ${fScore.risk}/20\nBeta: ${data.beta || 'N/A'}\nVerdict: ${data.beta > 1.2 ? 'High Volatility' : 'Stable'}`;
             } else {
@@ -366,6 +291,7 @@ async function generateStockyResponse(query) {
                 const score = fScore.total;
                 const reason = formatExplanation(data.explanation, score);
                 const action = data.action;
+                const prefix = intent.focus === 'SIGNAL' ? `I don't recommend trades, allocations or price levels. StockSight's scores are rule-based readings of reported data, so they can't support that kind of call. Here is what the scores show.\n\n` : '';
 
                 // Porter Analysis
                 const porterVal = pScore ? pScore.total : 'N/A';
@@ -378,27 +304,22 @@ async function generateStockyResponse(query) {
 
                 let narrative = "";
                 if (score >= 65) {
-                    narrative = `This high score reflects <b>${reason}</b>, supporting a bullish outlook.`;
+                    narrative = `This high score reflects <b>${reason}</b>, on the model's thresholds.`;
                 } else if (score <= 40) {
                     // Logic fix: Don't blame "steady growth" for a low score.
                     if (reason.includes("steady") || reason.includes("consistent")) {
                         narrative = `While showing <b>${reason}</b>, the stock is currently penalized for low valuation appeal or sector-specific risks.`;
                     } else {
-                        narrative = `The score is weighed down by <b>${reason}</b>, suggesting caution.`;
+                        narrative = `The score is weighed down by <b>${reason}</b>.`;
                     }
                 } else {
-                    narrative = `The fundamentals show <b>${reason}</b>, which is decent but indicates it's better to hold or wait for a dip.`;
+                    narrative = `The fundamentals show <b>${reason}</b>, which puts it in the middle of the model's range.`;
                 }
 
-                let entryTxt = data.levels.entry ? `Look to enter around <b>₹${data.levels.entry.toLocaleString()}</b>.` : `Watch the stop loss at <b>₹${data.levels.sl.toLocaleString()}</b>.`;
 
-                // Explicitly show the price being used
-                let priceLabel = "Spot Price";
-                if (typeof portfolio !== 'undefined' && portfolio[symbol] && portfolio[symbol].analyzedPrice) {
-                    priceLabel = "Locked Price (from Portfolio)";
-                }
+                const priceLabel = 'Spot Price';
 
-                reply = `<b>${data.name} Analysis</b>\n\n${priceLabel}: <b>₹${data.price.toLocaleString()}</b>\nMy Verdict: <b>${action}</b>\n\n<b>Scores:</b>\n- Fundamental: <b>${score}/100</b> (Timing/Health)\n- Porter's 5: <b>${porterVal}/100</b> (${porterText})\n\n${narrative}\n\n${entryTxt}`;
+                reply = prefix + `<b>${data.name} Analysis</b>\n\n${priceLabel}: <b>₹${data.price.toLocaleString()}</b>\nScore profile: <b>${action}</b>\n\n<b>Scores:</b>\n- Fundamental: <b>${score}/100</b> (Timing/Health)\n- Porter's 5: <b>${porterVal}/100</b> (${porterText})\n\n${narrative}`;
             }
             break;
 
@@ -413,11 +334,11 @@ async function generateStockyResponse(query) {
             let p1 = calculatePortersScore(d1);
             let p2 = calculatePortersScore(d2);
 
-            reply = `<div class="font-bold mb-1">Comparison: ${d1.name} vs ${d2.name}</div><table class="w-full text-xs border border-gray-200 rounded"><tr class="bg-[#1e293b]"><th class="p-1 text-left">Metric</th><th class="p-1 text-right">${d1.name.substr(0, 4)}</th><th class="p-1 text-right">${d2.name.substr(0, 4)}</th></tr><tr class="border-t"><td class="p-1">Fundamental</td><td class="p-1 text-right font-bold">${s1.total}</td><td class="p-1 text-right font-bold">${s2.total}</td></tr><tr class="border-t"><td class="p-1">Porter's (Quality)</td><td class="p-1 text-right">${p1 ? p1.total : '-'}</td><td class="p-1 text-right">${p2 ? p2.total : '-'}</td></tr><tr class="border-t"><td class="p-1">Signal</td><td class="p-1 text-right">${d1.action}</td><td class="p-1 text-right">${d2.action}</td></tr></table><div class="mt-2 text-[10px] italic">System favors ${d1.action === 'BUY NOW' && d2.action !== 'BUY NOW' ? d1.name : (d2.action === 'BUY NOW' && d1.action !== 'BUY NOW' ? d2.name : "neither based on signal")}.</div>`;
+            reply = `<div class="font-bold mb-1">Comparison: ${d1.name} vs ${d2.name}</div><table class="w-full text-xs border border-gray-200 rounded"><tr class="bg-[#1e293b]"><th class="p-1 text-left">Metric</th><th class="p-1 text-right">${d1.name.substr(0, 4)}</th><th class="p-1 text-right">${d2.name.substr(0, 4)}</th></tr><tr class="border-t"><td class="p-1">Fundamental</td><td class="p-1 text-right font-bold">${s1.total}</td><td class="p-1 text-right font-bold">${s2.total}</td></tr><tr class="border-t"><td class="p-1">Porter's (Quality)</td><td class="p-1 text-right">${p1 ? p1.total : '-'}</td><td class="p-1 text-right">${p2 ? p2.total : '-'}</td></tr><tr class="border-t"><td class="p-1">Profile</td><td class="p-1 text-right">${d1.action}</td><td class="p-1 text-right">${d2.action}</td></tr></table>`;
             break;
 
         default:
-            reply = `I analyze portfolio structure and risk. Try asking:\n- "Is my portfolio safe?"\n- "Should I buy TCS?"\n- "Compare HDFC and ICICI"`;
+            reply = `I analyze portfolio structure and risk. Try asking:\n- "Is my portfolio safe?"\n- "Explain TCS"\n- "Compare HDFC and ICICI"`;
     }
 
     reply += getFollowUpSuggestions(intent.type, intent);
