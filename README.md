@@ -139,3 +139,13 @@ This usually happens for Finance/Bank stocks where "Operating Profit Margin" (OP
 "Data Not Loading"
 
 The app uses public proxies to fetch data. If the network is slow, simply wait a moment or click the refresh button in the sidebar.
+
+## Data and privacy (2026 update)
+
+Your watchlist and holdings are stored only in this browser (`localStorage`). Nothing is uploaded unless you turn on backup yourself: click the cloud status in the header and paste the Web app URL of **your own** Apps Script deployment (`https://script.google.com/macros/s/…/exec`). There is no shared default sheet.
+
+## Tests
+
+```
+npm test   # node --test, no dependencies
+```

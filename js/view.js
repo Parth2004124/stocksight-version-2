@@ -83,6 +83,8 @@ window.renderCard = function (sym, data, isCached = false, isNewAnalysis = false
         renderErrorCard(sym, "Invalid Data");
         return;
     }
+    // Names arrive from scraped pages and third-party APIs; strip markup once so every later use is safe.
+    data.name = String(data.name || cleanTicker(sym)).replace(/[<>]/g, '').trim();
 
     const cleanSym = cleanTicker(sym);
 
@@ -122,7 +124,10 @@ window.renderCard = function (sym, data, isCached = false, isNewAnalysis = false
 
     const confidence = calculateDataConfidence(data);
 
-    const decision = calculateFinalDecision(conviction, trajectory, timing, data.type, isHeld);
+    // Without a score there is nothing to base a verdict on; say so instead of crashing or guessing.
+    const decision = fScore
+        ? calculateFinalDecision(conviction, trajectory, timing, data.type, isHeld)
+        : { action: 'N/A', summary: 'Not enough data to score this asset.' };
     if (fScore) {
         decision.summary = calculateScoreActionMapper(fScore.total, fundTiming, conviction, isHeld);
     }
@@ -131,7 +136,9 @@ window.renderCard = function (sym, data, isCached = false, isNewAnalysis = false
 
     // Feature: Remember initial analyzed price and targets to prevent them from moving with spot price
     // ONLY freeze the price if the asset is held in the portfolio
-    if (!portfolio[sym].analyzedPrice && data.price > 0 && fScore && isHeld) {
+    if (!fScore) {
+        // no levels without a score
+    } else if (!portfolio[sym].analyzedPrice && data.price > 0 && isHeld) {
         portfolio[sym].analyzedPrice = data.price;
         portfolio[sym].analyzedLevels = calculateMoreshwarLevels(data.price, fScore, pScore, isHeld);
         portfolio[sym].analyzedState = isHeld ? 'HELD' : 'WATCH';
@@ -146,16 +153,16 @@ window.renderCard = function (sym, data, isCached = false, isNewAnalysis = false
     }
 
     // If we have saved analysis levels, use them for the UI instead of recalculating based on live fluctuations
-    let displayLevels = portfolio[sym].analyzedLevels || calculateMoreshwarLevels(data.price, fScore, pScore, isHeld);
+    let displayLevels = portfolio[sym].analyzedLevels || (fScore ? calculateMoreshwarLevels(data.price, fScore, pScore, isHeld) : null);
     let originalPrice = portfolio[sym].analyzedPrice || data.price;
     let didFreeze = !!portfolio[sym].analyzedPrice;
 
     // Custom Moreshwar Block using Frozen Data
     let moreshwarBlock = `<div class="mt-2 pt-2 border-t border-gray-100 flex justify-between items-center text-[10px] font-mono text-slate-300 bg-[#1e293b]/50 p-2 rounded relative">`;
-    if (didFreeze) moreshwarBlock += `<div class="absolute -top-2 right-1 flex items-center bg-[#0f172a] border border-blue-100 rounded text-[8px] font-sans text-blue-400 overflow-hidden shadow-sm"><span class="px-1.5 py-0.5 italic">Locked @ ₹${originalPrice.toLocaleString()}</span><button onclick="unlockPrice('${sym}', event)" class="bg-blue-500 hover:bg-red-500 text-white px-1.5 py-0.5 transition-colors cursor-pointer" title="Unlock Price & Use Live Spot Price">✖</button></div>`;
+    if (didFreeze) moreshwarBlock += `<div class="absolute -top-2 right-1 flex items-center bg-[#0f172a] border border-blue-100 rounded text-[8px] font-sans text-blue-400 overflow-hidden shadow-sm"><span class="px-1.5 py-0.5 italic">Locked @ ₹${originalPrice.toLocaleString()}</span><button onclick="unlockPrice('${escapeAttr(sym)}', event)" class="bg-blue-500 hover:bg-red-500 text-white px-1.5 py-0.5 transition-colors cursor-pointer" title="Unlock Price & Use Live Spot Price">✖</button></div>`;
 
     const showFor = ['BUY NOW', 'SIP ONLY', 'ADD', 'AVOID', 'WAIT'];
-    if (isHeld || showFor.includes(portfolio[sym].analyzedAction || decision.action)) {
+    if (displayLevels && (isHeld || showFor.includes(portfolio[sym].analyzedAction || decision.action))) {
         if (isHeld) {
             moreshwarBlock += `<div class="flex flex-col"><span class="text-[8px] text-slate-500 uppercase">Target (Y+X)</span><span class="font-bold text-green-600">₹${displayLevels.target?.toLocaleString() || '--'}</span></div><div class="flex flex-col text-right"><span class="text-[8px] text-slate-500 uppercase">Stop-loss (Base-Risk)</span><span class="font-bold text-red-600">₹${displayLevels.sl?.toLocaleString() || '--'}</span></div>`;
         } else {
@@ -190,8 +197,8 @@ window.renderCard = function (sym, data, isCached = false, isNewAnalysis = false
 
         const tabHTML = `
             <div class="flex gap-2 mb-3 mt-1">
-                <button onclick="switchCardTab('${sym}', 'fundamental')" class="analysis-tab ${viewMode === 'fundamental' ? 'active-fund' : 'inactive'}">Fundamental</button>
-                <button onclick="switchCardTab('${sym}', 'porter')" class="analysis-tab ${viewMode === 'porter' ? 'active-port' : 'inactive'}">Porter's 5</button>
+                <button onclick="switchCardTab('${escapeAttr(sym)}', 'fundamental')" class="analysis-tab ${viewMode === 'fundamental' ? 'active-fund' : 'inactive'}">Fundamental</button>
+                <button onclick="switchCardTab('${escapeAttr(sym)}', 'porter')" class="analysis-tab ${viewMode === 'porter' ? 'active-port' : 'inactive'}">Porter's 5</button>
             </div>
         `;
 
@@ -250,7 +257,7 @@ window.renderCard = function (sym, data, isCached = false, isNewAnalysis = false
         const isMF = data.type === 'FUND';
 
         let l1 = "Returns", l2 = "Momentum", l3 = "Trend", l4 = "Safety";
-        if (data.explanation === "Trend Strength") { l1 = "Trend"; l2 = "Momentum"; l3 = "Strength"; l4 = "Support"; }
+        if (fScore.explanation === "Trend Strength") { l1 = "Trend"; l2 = "Momentum"; l3 = "Strength"; l4 = "Support"; }
         else if (isMF) { l1 = "1Y Ret"; l2 = "3Y Ret"; l3 = "5Y Ret"; l4 = "Trend"; }
 
         metricsHTML = `
@@ -319,17 +326,17 @@ window.renderCard = function (sym, data, isCached = false, isNewAnalysis = false
         <div class="p-5 flex flex-col h-full">
             <div class="flex justify-between items-start mb-2">
                 <div class="overflow-hidden">
-                    <h3 class="font-bold text-slate-100 text-lg leading-tight truncate w-40" title="${data.name}">${data.name}</h3>
+                    <h3 class="font-bold text-slate-100 text-lg leading-tight truncate w-40" title="${escapeHtml(data.name)}">${escapeHtml(data.name)}</h3>
                     <div class="flex gap-2 mt-1 items-center flex-wrap">
-                        <span class="text-[10px] font-mono text-slate-400 bg-[#020617] px-1 rounded">${cleanSym}</span>
+                        <span class="text-[10px] font-mono text-slate-400 bg-[#020617] px-1 rounded">${escapeHtml(cleanSym)}</span>
                         <span class="text-[10px] px-1 rounded font-bold ${typeBadge}">${data.type}</span>
-                        ${sourceTag}
+                        ${sourceTag}${data.priceOnly ? '<span class="text-[9px] px-1 rounded ml-1 bg-slate-700 text-slate-300" title="No fundamentals available; scored on price history only">PRICE ONLY</span>' : ''}
                         ${mcBtn}
                     </div>
                 </div>
                 <div class="flex flex-col items-end">
                     <div class="text-[10px] font-bold px-2 py-1 rounded border ${sigClass}">${signal}</div>
-                    <span class="text-[9px] text-slate-500 mt-1 italic w-20 text-right leading-tight">${fScore?.explanation || ''}</span>
+                    <span class="text-[9px] text-slate-500 mt-1 italic w-20 text-right leading-tight">${escapeHtml(fScore?.explanation || '')}</span>
                     ${longTermLabel}
                 </div>
             </div>
@@ -340,8 +347,8 @@ window.renderCard = function (sym, data, isCached = false, isNewAnalysis = false
 
             <div class="bg-[#1e293b] rounded border border-gray-100 p-2 mb-3">
                 <div class="flex gap-2 mb-1">
-                    <div class="flex-1"><label class="text-[9px] text-slate-400 uppercase block mb-1">Qty</label><input type="number" class="portfolio-input" placeholder="0" value="${savedQty}" onchange="updateHolding('${sym}', 'qty', this.value)"></div>
-                    <div class="flex-1"><label class="text-[9px] text-slate-400 uppercase block mb-1">Avg</label><input type="number" class="portfolio-input" placeholder="₹" value="${savedAvg}" onchange="updateHolding('${sym}', 'avg', this.value)"></div>
+                    <div class="flex-1"><label class="text-[9px] text-slate-400 uppercase block mb-1">Qty</label><input type="number" class="portfolio-input" placeholder="0" value="${savedQty}" onchange="updateHolding('${escapeAttr(sym)}', 'qty', this.value)"></div>
+                    <div class="flex-1"><label class="text-[9px] text-slate-400 uppercase block mb-1">Avg</label><input type="number" class="portfolio-input" placeholder="₹" value="${savedAvg}" onchange="updateHolding('${escapeAttr(sym)}', 'avg', this.value)"></div>
                 </div>
                 <div class="flex justify-between items-center text-xs pt-1"><span class="text-slate-500">P&L:</span><span id="pnl-${sym}" class="font-bold text-gray-300">--</span></div>
             </div>
@@ -374,7 +381,7 @@ function createCardSkeleton(sym) {
     const card = document.createElement('div');
     card.id = `card-${sym}`;
     card.className = "bg-[#0f172a] rounded-lg border border-gray-200 shadow-sm overflow-hidden min-h-[300px] relative";
-    card.innerHTML = `<div class="absolute inset-0 flex flex-col items-center justify-center z-10 bg-[#0f172a]/80"><div class="loader mb-2"></div><p class="text-xs text-slate-500">Loading ${cleanTicker(sym)}...</p></div>`;
+    card.innerHTML = `<div class="absolute inset-0 flex flex-col items-center justify-center z-10 bg-[#0f172a]/80"><div class="loader mb-2"></div><p class="text-xs text-slate-500">Loading ${escapeHtml(cleanTicker(sym))}...</p></div>`;
     grid.insertBefore(card, grid.firstChild);
 }
 
@@ -398,8 +405,8 @@ function renderWatchlistItem(sym, isLoading) {
         container.insertBefore(item, container.firstChild);
     }
     item.innerHTML = isLoading ?
-        `<div><span class="text-sm font-semibold">${cleanSym}</span></div><div class="loader w-3 h-3 border-gray-300 border-t-navy"></div>` :
-        `<div><span class="mr-2 text-xs opacity-50">${icon}</span><span class="text-sm font-semibold">${cleanSym}</span></div><div class="text-right"><span class="font-mono text-sm">${price}</span><button onclick="event.stopPropagation(); removeStock('${sym}')" class="delete-btn opacity-0 group-hover:opacity-100 text-[10px] text-red-500 uppercase ml-2">Del</button></div>`;
+        `<div><span class="text-sm font-semibold">${escapeHtml(cleanSym)}</span></div><div class="loader w-3 h-3 border-gray-300 border-t-navy"></div>` :
+        `<div><span class="mr-2 text-xs opacity-50">${icon}</span><span class="text-sm font-semibold">${escapeHtml(cleanSym)}</span></div><div class="text-right"><span class="font-mono text-sm">${price}</span><button onclick="event.stopPropagation(); removeStock('${escapeAttr(sym)}')" class="delete-btn opacity-0 group-hover:opacity-100 text-[10px] text-red-500 uppercase ml-2">Del</button></div>`;
 }
 
 function renderErrorCard(sym, msg) {
@@ -412,9 +419,9 @@ function renderErrorCard(sym, msg) {
         card.id = `card-${sym}`;
         container.appendChild(card);
     }
-    card.innerHTML = `<div class="flex flex-col items-center justify-center h-full p-6 text-center"><span class="text-red-400 font-bold mb-1">Failed</span><span class="text-xs text-slate-500 mb-4 break-words w-full px-4">${msg || "Proxy Error"}</span><button onclick="fetchAsset('${sym}')" class="px-3 py-1 bg-[#0f172a] border border-red-200 text-red-500 text-xs rounded hover:bg-red-50 mb-2">Retry</button><button onclick="removeStock('${sym}')" class="text-xs text-slate-500 underline">Remove</button></div>`;
+    card.innerHTML = `<div class="flex flex-col items-center justify-center h-full p-6 text-center"><span class="text-red-400 font-bold mb-1">Failed</span><span class="text-xs text-slate-500 mb-4 break-words w-full px-4">${escapeHtml(msg || "Proxy Error")}</span><button onclick="fetchAsset('${escapeAttr(sym)}')" class="px-3 py-1 bg-[#0f172a] border border-red-200 text-red-500 text-xs rounded hover:bg-red-50 mb-2">Retry</button><button onclick="removeStock('${escapeAttr(sym)}')" class="text-xs text-slate-500 underline">Remove</button></div>`;
     const item = document.getElementById(`wl-${sym}`);
-    if (item) item.innerHTML = `<span class="text-sm font-semibold text-slate-500">${cleanTicker(sym)}</span><span class="text-xs text-red-500">Error</span>`;
+    if (item) item.innerHTML = `<span class="text-sm font-semibold text-slate-500">${escapeHtml(cleanTicker(sym))}</span><span class="text-xs text-red-500">Error</span>`;
 }
 
 function updateCardPnL(sym) {
@@ -466,7 +473,7 @@ function renderSignalSummary() {
     let riskHTML = '';
     if (portfolioAnalytics.risk.alerts && portfolioAnalytics.risk.alerts.length > 0) {
         riskHTML = `<div class="mt-3 w-full px-2 space-y-1 overflow-y-auto max-h-[80px] custom-scroll border-t border-amber-200/50 pt-2">
-            ${portfolioAnalytics.risk.alerts.map(a => `<div class="text-[9px] text-amber-700 flex items-start"><span class="mr-1">⚠️</span>${a}</div>`).join('')}
+            ${portfolioAnalytics.risk.alerts.map(a => `<div class="text-[9px] text-amber-700 flex items-start"><span class="mr-1">⚠️</span>${escapeHtml(a)}</div>`).join('')}
         </div>`;
     } else {
         riskHTML = `<div class="mt-3 text-[10px] text-green-600 flex items-center"><span class="mr-1">✅</span>Well Diversified</div>`;
@@ -524,9 +531,14 @@ function renderSignalSummary() {
     allocHTML += '</div>';
     allocEl.innerHTML = allocHTML;
 
-    // Performance & Efficiency Column
-    const totalPnL = parseFloat(document.getElementById('total-pnl').innerText.replace(/[^0-9.-]/g, ''));
-    const pnlPct = total > 0 ? (totalPnL / (total - totalPnL)) * 100 : 0;
+    // Performance & Efficiency Column: computed from holdings, not parsed back out of the page text
+    let investedSum = 0, currentSum = 0;
+    Object.keys(portfolio).forEach(sym => {
+        const q = portfolio[sym].qty || 0;
+        if (q > 0 && livePrices[sym]) { investedSum += q * (portfolio[sym].avg || 0); currentSum += q * livePrices[sym]; }
+    });
+    const totalPnL = Math.round(currentSum - investedSum);
+    const pnlPct = investedSum > 0 ? (totalPnL / investedSum) * 100 : 0;
     const pnlColor = totalPnL >= 0 ? 'text-emerald-600' : 'text-rose-600';
 
     let effHTML = '';
@@ -536,7 +548,7 @@ function renderSignalSummary() {
             let color = 'text-emerald-800';
             if (item.type === 'bad') color = 'text-rose-600';
             if (item.type === 'good') color = 'text-emerald-600';
-            effHTML += `<div class="text-[9px] ${color} text-center mb-0.5 bg-[#0f172a]/50 rounded py-0.5 px-1 leading-tight" title="${item.text}">${item.text}</div>`;
+            effHTML += `<div class="text-[9px] ${color} text-center mb-0.5 bg-[#0f172a]/50 rounded py-0.5 px-1 leading-tight" title="${escapeHtml(item.text)}">${escapeHtml(item.text)}</div>`;
         });
         effHTML += `</div>`;
     } else if (total > 0) {
@@ -596,7 +608,8 @@ function updateCloudStatus(status, text) {
     if (status === 'loading') color = 'bg-yellow-400 animate-pulse';
     if (status === 'success') color = 'bg-green-500';
     if (status === 'error') color = 'bg-red-500';
-    el.innerHTML = `<span class="w-2 h-2 rounded-full ${color}"></span><span>${text}</span>`;
+    if (status === 'idle') color = 'bg-slate-400';
+    el.innerHTML = `<span class="w-2 h-2 rounded-full ${color}"></span><span>${escapeHtml(text)}</span>`;
 }
 
 function updateReqCount() {
@@ -644,12 +657,26 @@ function addStockyMessage(sender, text) {
         "bg-violet-600 text-white rounded-tl-xl rounded-bl-xl rounded-br-xl" :
         "bg-[#0f172a] border border-gray-100 text-slate-300 rounded-tr-xl rounded-bl-xl rounded-br-xl shadow-sm";
 
+    // What the user typed is shown as text; bot replies are app-built HTML.
     div.innerHTML = `
         ${avatar}
-        <div class="${bubbleClass} p-3 text-xs max-w-[85%] whitespace-pre-wrap">
-            ${text}
-        </div>
+        <div class="${bubbleClass} p-3 text-xs max-w-[85%] whitespace-pre-wrap">${sender === 'user' ? escapeHtml(text) : text}</div>
     `;
     container.appendChild(div);
     container.scrollTop = container.scrollHeight;
+}
+
+
+// Small toast used for alerts (target/stop-loss/entry, sync messages). It was called but never defined,
+// which threw inside renderCard and left cards half-rendered whenever an alert fired.
+function showToast(message, type = 'success') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const toast = document.createElement('div');
+    const tone = type === 'error' ? 'border-red-500/60 text-red-200' : 'border-emerald-500/60 text-emerald-100';
+    toast.className = `pointer-events-auto bg-[#0f172a] border ${tone} text-xs px-3 py-2 rounded shadow-lg transition-opacity duration-500`;
+    toast.textContent = message;
+    container.appendChild(toast);
+    setTimeout(() => { toast.style.opacity = '0'; }, 3500);
+    setTimeout(() => toast.remove(), 4100);
 }
