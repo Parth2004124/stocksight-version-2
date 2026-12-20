@@ -238,13 +238,12 @@ async function fetchWithFallback(targetUrl) {
 // Helper to find correct symbol using Yahoo's open Autocomplete
 async function resolveSymbolWithYahoo(query) {
     try {
-        const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=1&newsCount=0`;
+        const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=5&newsCount=0`;
         const jsonStr = await fetchWithFallback(url);
         const json = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
-        if (json && json.quotes && json.quotes.length > 0) {
-            const sym = json.quotes[0].symbol;
-            return sym.replace('.NS', '').replace('.BO', '');
-        }
+        // Only accept Indian listings: a bare query such as "M&M" otherwise resolves to an unrelated US ticker (MP).
+        const quote = json && json.quotes && json.quotes.find(q => /\.(NS|BO)$/.test(q.symbol || ''));
+        if (quote) return quote.symbol.replace('.NS', '').replace('.BO', '');
     } catch (e) { }
     return null;
 }
@@ -313,13 +312,14 @@ async function fetchStockOrETF(sym) {
             let finalSym = sym;
             let searchNeeded = false;
 
-            if (sym.includes(' ') || sym.includes('&') || sym.length > 9) {
+            // Screener slugs can contain '&' (M&M), so only names with spaces or long inputs go through Yahoo first.
+            if (sym.includes(' ') || sym.length > 9) {
                 const resolved = await resolveSymbolWithYahoo(sym);
                 if (resolved) finalSym = resolved;
             }
 
             try {
-                html = await fetchWithFallback(`https://www.screener.in/company/${finalSym}/consolidated/`);
+                html = await fetchWithFallback(`https://www.screener.in/company/${encodeURIComponent(finalSym)}/consolidated/`);
                 if (html.includes("Page not found") || html.includes("could not be found")) throw new Error("Soft 404");
             } catch (e) {
                 searchNeeded = true;
@@ -330,8 +330,10 @@ async function fetchStockOrETF(sym) {
                 const searchJson = typeof searchRes === 'string' ? JSON.parse(searchRes) : searchRes;
                 if (searchJson && searchJson.length > 0) {
                     const relUrl = searchJson[0].url;
-                    finalSym = relUrl.split('/')[2];
-                    html = await fetchWithFallback(`https://www.screener.in${relUrl}consolidated/`);
+                    finalSym = decodeURIComponent(relUrl.split('/')[2]);
+                    // Search results already end in "consolidated/"; appending it again gave a 404 path.
+                    const pageUrl = /consolidated\/$/.test(relUrl) ? relUrl : `${relUrl}consolidated/`;
+                    html = await fetchWithFallback(`https://www.screener.in${pageUrl}`);
                 } else {
                     throw new Error("Search failed");
                 }
